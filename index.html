@@ -95,6 +95,7 @@ details ul{margin:6px 0 0 18px;padding:0;color:var(--mute);font-size:13.5px} det
 .take{font-size:12.5px;padding:5px 9px;border-radius:9px;background:rgba(10,18,28,.6);border:1px solid var(--line);font-variant-numeric:tabular-nums}
 .take.good{background:var(--greenbg);border-color:var(--green)}
 .take.ng{background:var(--redbg);border-color:#6a2a24;color:#f0b0aa;text-decoration:line-through}
+.take.okt{background:linear-gradient(180deg,var(--gold),var(--gold2));border-color:var(--gold);color:#2a1505;font-weight:800}
 .addtake{background:linear-gradient(180deg,var(--gold),var(--gold2));color:#2a1505;border-radius:9px;padding:6px 12px;font-weight:800;font-size:13px;box-shadow:0 2px 0 var(--rust)}
 .note{width:100%;margin-top:8px;background:rgba(10,18,28,.6);border:1px solid var(--line);color:var(--moon);border-radius:10px;padding:9px;font:inherit;font-size:14px;resize:vertical;min-height:80px}
 .break{display:flex;align-items:center;gap:10px;color:var(--fire);font-size:13px;margin:4px 2px 10px;font-weight:600}
@@ -145,12 +146,20 @@ select{background:var(--card2);color:var(--moon);border:1px solid var(--line);bo
 .mode .foot .btn{flex:1;padding:16px 8px}
 .film{display:grid;grid-template-columns:120px 1fr;gap:14px;align-items:center}
 .film img{width:120px;border-radius:12px;border:1px solid var(--line);box-shadow:0 8px 30px rgba(0,0,0,.5)}
+/* live sync */
+.topr{display:flex;align-items:center;gap:8px}
+.sync{font-size:11.5px;font-weight:700;padding:4px 9px;border-radius:999px;border:1px solid var(--line);color:var(--faint);background:rgba(10,18,28,.55);white-space:nowrap}
+.sync.on{color:var(--green);border-color:rgba(76,179,90,.5)}
+.login{display:grid;gap:8px;margin-top:8px}
+.login input{background:var(--card2);color:var(--moon);border:1px solid var(--line);border-radius:12px;padding:11px;font:inherit;font-size:16px;width:100%}
+body.viewer [data-addtake],body.viewer [data-menu],body.viewer [data-mv],body.viewer [data-rmbreak],body.viewer [data-addbreak],body.viewer [data-resetchk],body.viewer .adminonly{display:none!important}
+body.viewer [data-done],body.viewer [data-take],body.viewer [data-chk]{cursor:default}
 .big{font-family:var(--disp);font-size:46px;line-height:1;color:var(--gold);text-shadow:0 3px 0 var(--rust)}
 </style>
 </head>
 <body>
 <header>
-  <div class="top"><div class="brand disp">Azar Anna!<small>shoot tracker</small></div><div class="clock" id="clock"></div></div>
+  <div class="top"><div class="brand disp">Azar Anna!<small>shoot tracker</small></div><div class="topr"><button id="sync" class="sync" data-synccard="1">● Offline</button><div class="clock" id="clock"></div></div></div>
   <div class="days" id="days"></div>
 </header>
 <main id="main"></main>
@@ -182,11 +191,114 @@ let S = load();
 function load(){
   let s = {}; try{ s = JSON.parse(localStorage.getItem(KEY)) || {}; }catch(e){}
   if(!s.order || s.ver!==DATA.version){ s.order = JSON.parse(JSON.stringify(DATA.order)); s.ver=DATA.version; }
-  s.done=s.done||{}; s.takes=s.takes||{}; s.notes=s.notes||{}; s.checks=s.checks||{};
+  s.done=s.done||{}; s.takes=s.takes||{}; s.ok=s.ok||{}; s.notes=s.notes||{}; s.checks=s.checks||{};
   s.tab=s.tab||'shots'; s.filter=s.filter||'all'; s.actor=s.actor||'Gowtham'; s.sc=s.sc||1;
   return s;
 }
-function save(){ try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){} }
+/* ---------- Live sync with the shoot laptop ----------
+   The laptop runs the database. Everyone reads from it; only admins (logged in
+   with the admin password) can change it. When the laptop is off, the page
+   shows the last data it got, and an admin's changes wait here until it is back. */
+const GIST_ID = 'e233885667e9b2596b120b277297eaba';  // gist holding the laptop's current address
+const GIST_RAW = `https://gist.githubusercontent.com/Convative007/${GIST_ID}/raw/server.json`;
+const SK = ['order','done','takes','ok','notes','checks','extraBreaks'];
+const SYNC_KEY = 'azar-anna-sync-v1';
+let SY = (()=>{ try{ return JSON.parse(localStorage.getItem(SYNC_KEY))||{}; }catch(e){ return {}; } })();
+SY.pending = SY.pending||[]; SY.seq = SY.seq||0;
+let LIVE = false, LAST = {}, SENT = 0, NEED = false;
+const isAdmin = ()=>!!SY.token;
+function saveSY(){ try{ localStorage.setItem(SYNC_KEY, JSON.stringify(SY)); }catch(e){} }
+function flat(st){ const m={}; SK.forEach(k=>{ if(k==='extraBreaks'){ m[k+'\u0001']=JSON.stringify(st[k]||[]); return; }
+  const o=st[k]||{}; Object.keys(o).forEach(s=>{ m[k+'\u0001'+s]=JSON.stringify(o[s]); }); }); return m; }
+function save(){
+  try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){}
+  if(!isAdmin()) return;
+  const cur=flat(S); let changed=false;
+  new Set([...Object.keys(cur),...Object.keys(LAST)]).forEach(p=>{ if(cur[p]===LAST[p]) return;
+    const [k,s]=p.split('\u0001');
+    SY.pending=SY.pending.filter(o=>!(o.k===k&&o.s===s&&o.id>SENT));
+    SY.pending.push({id:++SY.seq,k,s,v:cur[p]===undefined?null:JSON.parse(cur[p])}); changed=true; });
+  LAST=cur; if(changed){ saveSY(); updSync(); clearTimeout(save.t); save.t=setTimeout(flush,400); }
+}
+function takeBtn(id,t,k,cut){ const ok=S.ok[id]===k; return `<button class="take ${ok?'okt':t.r||''}" data-take="${id}|${k}">T${k+1} ${cut?t.t.slice(0,cut):t.t}${ok?' ✅ OK':t.r==='good'?' ★':''}</button>`; }
+function regBreak(id){ if(!SH[id]) SH[id]={id,scene:0,desc:'Meal break',mins:30,kind:'break',unit:'A',cast:[],old:[]}; }
+function applyServer(st){
+  S.order=Object.assign(JSON.parse(JSON.stringify(DATA.order)), JSON.parse(JSON.stringify(st.order||{})));
+  ['done','takes','ok','notes','checks'].forEach(k=>{ S[k]=JSON.parse(JSON.stringify(st[k]||{})); });
+  S.extraBreaks=(st.extraBreaks||[]).slice();
+  SY.pending.forEach(o=>{ if(o.k==='extraBreaks') S.extraBreaks=[...new Set(S.extraBreaks.concat(o.v||[]))];
+    else if(o.v==null) delete S[o.k][o.s]; else S[o.k][o.s]=JSON.parse(JSON.stringify(o.v)); });
+  S.extraBreaks.forEach(regBreak);
+  Object.values(S.order).flat().forEach(id=>{ if(/^BRKx/.test(id)) regBreak(id); });
+  Object.keys(S.order).forEach(n=>{ S.order[n]=S.order[n].filter(id=>SH[id]); });
+  LAST=flat(S);
+}
+async function api(path,opt={}){
+  if(!SY.base) throw new Error('offline');
+  const h={}; if(opt.body){ h['Content-Type']='application/json'; if(SY.token) h.Authorization='Bearer '+SY.token; }
+  const r=await fetch(SY.base+path,{...opt,headers:h,cache:'no-store'});
+  const j=await r.json().catch(()=>{ throw new Error('offline'); });
+  if(r.status===401 && SY.token && path!=='/api/login'){ SY.token=null; SY.name=null; saveSY(); updRole(); toast('Admin login expired – log in again'); repaint(); }
+  if(!r.ok) throw Object.assign(new Error(j.error||('Error '+r.status)),{status:r.status});
+  return j;
+}
+let lastFind=0;
+async function findServer(){
+  if(!GIST_ID || Date.now()-lastFind<20000) return false; lastFind=Date.now();
+  try{ const j=await (await fetch(GIST_RAW+'?t='+Date.now(),{cache:'no-store'})).json();
+    if(j.url && j.url!==SY.base){ SY.base=j.url; saveSY(); return true; } }catch(e){}
+  return false;
+}
+let pollP=null;
+function poll(){ return pollP || (pollP=pollOnce().finally(()=>{ pollP=null; })); }
+async function pollOnce(){
+  try{
+    if(!SY.base) await findServer();
+    let j; try{ j=await api('/api/state?v='+(SY.v||'')); }
+    catch(e){ if(e.status || !(await findServer())) throw e; j=await api('/api/state'); }
+    setLive(true);
+    if(!j.same){ if(j.v<(SY.minV||0)) SY.minV=0;  // a reply that left before our own change: skip it once
+      else { SY.v=j.v; SY.server=j.state; applyServer(j.state); repaint(); } }
+    SY.at=Date.now(); saveSY();
+    if(SY.pending.length) flush();
+  }catch(e){ setLive(false); }
+}
+let flushing=false;
+async function flush(){
+  if(flushing || !SY.pending.length || !isAdmin() || !SY.base) return;
+  flushing=true; const ops=SY.pending.slice(); SENT=ops[ops.length-1].id;
+  try{ const j=await api('/api/patch',{method:'POST',body:JSON.stringify({ops:ops.map(({k,s,v})=>({k,s,v}))})});
+    SY.pending=SY.pending.filter(o=>o.id>SENT); SY.minV=j.v; saveSY(); setLive(true); }
+  catch(e){ if(!e.status) setLive(false); else if(e.status===400){ SY.pending=SY.pending.filter(o=>o.id>SENT); saveSY(); toast('A change was refused: '+e.message); } }
+  SENT=0; flushing=false; updSync();
+  if(SY.pending.length && LIVE) setTimeout(flush,300); else setTimeout(poll,100);
+}
+async function login(name,pw){
+  if(!name) return toast('Enter your name');
+  if(!SY.base) await findServer();
+  try{ const j=await api('/api/login',{method:'POST',body:JSON.stringify({name,password:pw})});
+    SY.token=j.token; SY.name=j.name; SY.lastName=j.name; SY.v=null; saveSY(); updRole();
+    toast(`Logged in as ${j.name} – you can edit now`); await poll(); await poll(); render(); }
+  catch(e){ toast(e.status?e.message:'The shoot laptop is offline – try again when it is on'); }
+}
+async function logout(){
+  if(SY.pending.length && !confirm(`${SY.pending.length} changes have not reached the laptop yet. Log out and drop them?`)) return;
+  api('/api/logout',{method:'POST',body:'{}'}).catch(()=>{});
+  SY.token=null; SY.name=null; SY.pending=[]; SY.v=null; saveSY(); updRole(); poll(); render();
+}
+async function replaceAll(st){
+  const shared={}; SK.forEach(k=>shared[k]=st[k]||(k==='extraBreaks'?[]:{}));
+  const j=await api('/api/replace',{method:'POST',body:JSON.stringify({state:shared})});
+  SY.pending=[]; SY.v=null; SY.minV=j.v; saveSY(); await poll(); await poll();
+}
+function typing(){ const a=document.activeElement; return a && /^(TEXTAREA|INPUT)$/.test(a.tagName); }
+function repaint(){ if(typing()){ NEED=true; return; } NEED=false; render(); }
+function setLive(v){ const was=LIVE; LIVE=v; updSync(); if(was!==v && S.tab==='more') repaint(); }
+function updRole(){ document.body.classList.toggle('viewer',!isAdmin()); updSync(); }
+function updSync(){ const el=document.getElementById('sync'); if(!el) return;
+  el.className='sync'+(LIVE?' on':'');
+  el.textContent=(LIVE?'● Live':'● Offline')+(isAdmin()?(SY.pending.length?` · ${SY.pending.length} unsent`:' · admin'):''); }
+function agoText(t){ if(!t) return ''; const m=Math.round((Date.now()-t)/60000); return m<1?'just now':m<60?`${m} min ago`:new Date(t).toLocaleString([], {weekday:'short',hour:'numeric',minute:'2-digit'}); }
 const $ = (q,el=document)=>el.querySelector(q);
 const esc = s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const SH = DATA.shots;
@@ -292,7 +404,7 @@ function renderShots(){
        ${x.cast.length?`<div class="idl" style="margin-top:7px">${castChips(x.cast)}</div>`:''}
        <div class="open">📜 Script · 🧰 ${np} props · open ›</div>
       </div></div>
-      <div class="takes"><button class="addtake" data-addtake="${id}">＋ Take</button>${tk.map((t,k)=>`<button class="take ${t.r||''}" data-take="${id}|${k}">T${k+1} ${t.t.slice(0,5)}${t.r==='good'?' ★':''}</button>`).join('')}<button class="btn sm" style="margin-left:auto" data-menu="${id}">⋯</button></div>
+      <div class="takes"><button class="addtake" data-addtake="${id}">＋ Take</button>${tk.map((t,k)=>takeBtn(id,t,k,5)).join('')}<button class="btn sm" style="margin-left:auto" data-menu="${id}">⋯</button></div>
     </div>`;
   });
   if(!shown) h+=`<div class="empty">Nothing here with this filter.</div>`;
@@ -313,11 +425,11 @@ function renderMode(){
    ${x.dia&&!/^[–—]$/.test(x.dia)?`<div class="meta">💬 ${esc(x.dia)}</div>`:''}
    ${x.extra?`<div class="extra">➕ Extra angle: ${esc(x.extra)}</div>`:''}
    ${x.cast.length?`<div class="idl" style="margin-top:8px">${castChips(x.cast)}</div>`:''}
-   <div class="takes" style="margin-top:12px">${tk.length?tk.map((t,k)=>`<button class="take ${t.r||''}" data-take="${id}|${k}">T${k+1} ${t.t}${t.r==='good'?' ★':''}</button>`).join(''):'<span class="mini">No takes yet – tap ＋ Take as you roll.</span>'}</div>
+   <div class="takes" style="margin-top:12px">${tk.length?tk.map((t,k)=>takeBtn(id,t,k)).join(''):'<span class="mini">No takes yet – tap ＋ Take as you roll.</span>'}</div>${tk.length?'<div class="mini adminonly" style="margin-top:6px">Tap a take: ★ good → ✅ OK take → ✗ no good → clear. One OK take per shot.</div>':''}
    <div class="seg" style="margin-top:14px">${[['script','📜 Script'],['props',`🧰 Props (${props.length})`],['notes','📝 Notes']].map(([k,l])=>`<button data-mtab="${k}" class="${MTAB===k?'on':''}">${l}</button>`).join('')}</div>`;
   if(MTAB==='script') body+=`<div class="card">${scriptFor(id)}</div>`;
   if(MTAB==='props') body+=`<div class="card">${props.length?props.map(p=>{const k='p:'+p.id; return `<div class="chk ${ck[k]?'on':''}" data-chk="${esc(k)}" data-chkn="${n}"><div class="box">✓</div><div class="lab">${esc(p.item)}<span class="st ${esc(p.status)}">${esc(p.status)}</span><small>${esc(p.qty)}${p.notes?' · '+esc(p.notes):''}</small></div></div>`;}).join(''):'<div class="mini">No props listed for this shot.</div>'}</div><p class="mini">Ticks here are shared with tonight's checklist.</p>`;
-  if(MTAB==='notes') body+=`<textarea class="note" data-note="${id}" placeholder="Continuity: which hand, window up or down, what moved…">${esc(S.notes[id]||'')}</textarea>`;
+  if(MTAB==='notes') body+=`<textarea class="note" data-note="${id}" ${isAdmin()?'':'readonly'} placeholder="Continuity: which hand, window up or down, what moved…">${esc(S.notes[id]||'')}</textarea>`;
   el.innerHTML=`<div class="bgimg"></div><div class="hd"><button class="x" data-close="1">✕</button><div style="flex:1;min-width:0"><div class="id" style="font-size:22px">${esc(id)}</div><div class="mini">${i+1} of ${list.length} tonight</div></div><button class="btn sm ${S.done[id]?'gold':''}" data-done="${id}">${S.done[id]?'✓ Done':'Mark done'}</button></div>
    <div class="body">${body}</div>
    <div class="foot"><button class="btn" data-goto="${i>0?list[i-1]:''}" ${i>0?'':'disabled style="opacity:.35"'}>‹ Prev</button><button class="btn gold bigtake" data-addtake="${id}">＋ Take ${tk.length+1}</button><button class="btn" data-goto="${i<list.length-1?list[i+1]:''}" ${i<list.length-1?'':'disabled style="opacity:.35"'}>Next ›</button></div>`;
@@ -355,8 +467,8 @@ function renderProgress(){
   const mins=a=>a.reduce((s,id)=>s+SH[id].mins,0);
   const pm=Math.round(100*mins(done)/Math.max(1,mins(all)));
   const takes=Object.values(S.takes).reduce((a,t)=>a+t.length,0);
-  const good=Object.values(S.takes).flat().filter(t=>t.r==='good').length;
-  let h=`<div class="card"><div class="film"><img src="poster.jpg" alt="Azar Anna! poster"><div><div class="lbl">The whole film</div><div class="big">${pm}%</div><div class="mini">of planned shooting time</div><div style="margin-top:8px;font-weight:700">${done.length} / ${all.length} shots</div><div class="mini">${takes} takes · ${good} marked ★ good</div></div></div><div class="bar"><i style="width:${pm}%"></i></div></div>`;
+  const good=Object.values(S.takes).flat().filter(t=>t.r==='good').length, oks=Object.keys(S.ok).filter(id=>S.takes[id]?.[S.ok[id]]).length;
+  let h=`<div class="card"><div class="film"><img src="poster.jpg" alt="Azar Anna! poster"><div><div class="lbl">The whole film</div><div class="big">${pm}%</div><div class="mini">of planned shooting time</div><div style="margin-top:8px;font-weight:700">${done.length} / ${all.length} shots</div><div class="mini">${takes} takes · ${good} marked ★ good · ${oks} ✅ OK takes</div></div></div><div class="bar"><i style="width:${pm}%"></i></div></div>`;
   h+=`<div class="h">By scene</div><div class="card">`;
   const scenes=[...new Set(all.map(id=>SH[id].scene))].sort((a,b)=>a-b);
   scenes.forEach(sc=>{ const a=all.filter(id=>SH[id].scene===sc), d=a.filter(id=>S.done[id]); const p=Math.round(100*d.length/a.length);
@@ -386,13 +498,22 @@ function renderMore(){
      ${mine.map((id,i)=>{const x=SH[id]; return `<div class="chk ${S.done[id]?'on':''}" data-open="${esc(id)}"><div class="box" style="color:var(--mute);font-size:11px">${i+1}</div><div class="lab"><b>${esc(id)}</b>${id===nxt?'<span class="st Have">next</span>':''} ${esc(x.desc)}${x.dia&&!/^[–—]$/.test(x.dia)?`<small>💬 ${esc(x.dia)}</small>`:''}</div></div>`;}).join('')}</div>`;
   });
   const takes=Object.values(S.takes).reduce((a,t)=>a+t.length,0);
-  h+=`<div class="h">Backup and sharing</div>
-  <div class="card"><p class="mini" style="margin-top:0">Everything is saved on this phone only and works offline. Use one phone as the logging phone. Download a backup at every wrap and send it to yourself on WhatsApp.</p>
-   <div class="row"><button class="btn" data-export="1">Download backup</button><label class="btn">Restore backup<input type="file" id="imp" accept=".json,application/json" hidden></label></div></div>
+  let old=null; try{ old=JSON.parse(localStorage.getItem(LOCALBK)); }catch(e){}
+  h+=`<div class="h" id="synccard">Live sync</div>
+  <div class="card"><div class="row" style="align-items:center;flex-wrap:nowrap"><span class="sync ${LIVE?'on':''}">${LIVE?'● Live':'● Offline'}</span>
+   <span class="mini">${LIVE?'Connected to the shoot laptop. Changes show on every phone within a few seconds.':`The shoot laptop is off or asleep. Showing the last update${SY.at?' ('+agoText(SY.at)+')':''}.`}</span></div>
+   ${isAdmin()?`<p class="mini">Logged in as admin <b style="color:var(--moon)">${esc(SY.name)}</b>. ${SY.pending.length?`${SY.pending.length} changes are waiting and will send when the laptop is on.`:'All your changes are saved on the laptop.'}</p><button class="btn sm" data-logout="1">Log out</button>`
+   :`<p class="mini">Everyone can follow the shoot here. Only admins can tick shots, log takes, pick the OK take and edit.</p>
+   <div class="login"><input id="lgname" placeholder="Your name" autocomplete="username" value="${esc(SY.lastName||'')}"><input id="lgpw" type="password" placeholder="Admin password" autocomplete="current-password"><button class="btn gold" data-login="1">Log in as admin</button></div>`}</div>`;
+  if(old) h+=`<div class="card"><p class="mini" style="margin-top:0">This phone has its own data from before live sync: ${Object.values(old.takes||{}).reduce((a,t)=>a+t.length,0)} takes, ${Object.keys(old.done||{}).length} shots ticked.${isAdmin()?' You can send it to everyone – it replaces the shared data.':' An admin can send it to everyone from this phone.'}</p>
+   <div class="row"><button class="btn sm" data-dllocal="1">Download it</button><button class="btn sm gold adminonly" data-pushlocal="1">Send to everyone</button><button class="btn sm red" data-droplocal="1">Delete it</button></div></div>`;
+  h+=`<div class="h">Backup</div>
+  <div class="card"><p class="mini" style="margin-top:0">The shared data lives on the shoot laptop. Download a backup at every wrap and send it to yourself on WhatsApp.</p>
+   <div class="row"><button class="btn" data-export="1">Download backup</button><label class="btn adminonly">Restore backup<input type="file" id="imp" accept=".json,application/json" hidden></label></div></div>
   <div class="h">For the edit</div>
-  <div class="card"><p class="mini" style="margin-top:0">${takes} takes logged. The take log lists scene, shot, take, time, ★ / ✗ and your notes – open it next to the clips in DaVinci Resolve.</p><button class="btn gold" data-csv="1">Download take log (CSV)</button></div>
-  <div class="h">Reset</div>
-  <div class="card"><div class="row"><button class="btn red" data-resetorder="1">Restore the planned days</button><button class="btn red" data-resetall="1">Erase everything</button></div><p class="mini">Restoring the plan keeps ticks and takes but puts every shot back on its planned night.</p></div>
+  <div class="card"><p class="mini" style="margin-top:0">${takes} takes logged. The take log lists scene, shot, take, time, ★ / ✗, the ✅ OK take and your notes – open it next to the clips in DaVinci Resolve.</p><button class="btn gold" data-csv="1">Download take log (CSV)</button></div>
+  <div class="h adminonly">Reset</div>
+  <div class="card adminonly"><div class="row"><button class="btn red" data-resetorder="1">Restore the planned days</button><button class="btn red" data-resetall="1">Erase everything</button></div><p class="mini">Restoring the plan keeps ticks and takes but puts every shot back on its planned night. Both buttons change the data for everyone.</p></div>
   <p class="mini" style="text-align:center">Data ${esc(DATA.version)} · Azar Anna! · a film by Sasi's Ranki</p>`;
   $('#main').innerHTML=h;
 }
@@ -411,13 +532,19 @@ function moveTo(id,n){ const from=nightOf(id); S.order[from]=S.order[from].filte
 function download(name,text,type){ const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([text],{type})); a.download=name; document.body.appendChild(a); a.click(); a.remove(); }
 
 document.addEventListener('click',e=>{
-  const t=e.target.closest('[data-tab],[data-day],[data-done],[data-addtake],[data-take],[data-menu],[data-filter],[data-mv],[data-rmbreak],[data-addbreak],[data-share],[data-chk],[data-resetchk],[data-goday],[data-open],[data-export],[data-csv],[data-resetorder],[data-resetall],[data-sharelink],[data-close],[data-mtab],[data-goto],[data-sc]');
+  const t=e.target.closest('[data-tab],[data-day],[data-done],[data-addtake],[data-take],[data-menu],[data-filter],[data-mv],[data-rmbreak],[data-addbreak],[data-share],[data-chk],[data-resetchk],[data-goday],[data-open],[data-export],[data-csv],[data-resetorder],[data-resetall],[data-sharelink],[data-close],[data-mtab],[data-goto],[data-sc],[data-login],[data-logout],[data-synccard],[data-pushlocal],[data-dllocal],[data-droplocal]');
   if(!t) return; const d=t.dataset;
+  if(!isAdmin() && (d.done||d.addtake||d.take||d.menu||d.mv||d.rmbreak||d.addbreak||d.chk||d.resetchk||d.resetorder||d.resetall||d.pushlocal)){ toast('View only · admins log in under Cast & data'); return; }
   if(d.tab){ S.tab=d.tab; MODE=null; render(); scrollTo(0,0); }
   else if(d.day){ S.day=d.day; render(); }
   else if(d.done){ if(S.done[d.done]) delete S.done[d.done]; else { S.done[d.done]=new Date().toISOString(); toast(`${d.done} done ✓`);} render(); }
   else if(d.addtake){ const a=S.takes[d.addtake]=S.takes[d.addtake]||[]; a.push({t:hhmm(new Date()),at:new Date().toISOString(),r:''}); toast(`${d.addtake} · Take ${a.length} at ${a[a.length-1].t.slice(0,5)}`); if(navigator.vibrate) navigator.vibrate(30); render(); }
-  else if(d.take){ const [id,k]=d.take.split('|'); const tk=S.takes[id][+k]; tk.r = tk.r===''?'good': tk.r==='good'?'ng':''; render(); }
+  else if(d.take){ const [id,k]=d.take.split('|'), i=+k, tk=S.takes[id][i];
+    // ★ good → ✅ OK take (one per shot) → ✗ no good → clear
+    if(S.ok[id]===i){ delete S.ok[id]; tk.r='ng'; }
+    else if(tk.r==='good'){ S.ok[id]=i; toast(`${id} · T${i+1} is the OK take`); }
+    else tk.r = tk.r===''?'good':'';
+    render(); }
   else if(d.open){ e.preventDefault(); MODE=d.open; MTAB='script'; render(); const b=$('.mode .body'); if(b) b.scrollTop=0; }
   else if(d.close){ MODE=null; render(); }
   else if(d.mtab){ MTAB=d.mtab; render(); }
@@ -427,12 +554,12 @@ document.addEventListener('click',e=>{
     sheet(`${esc(id)} · ${esc(x.desc.slice(0,60))}${x.desc.length>60?'…':''}`,[
       {label:'▲ Move up',fn:()=>move(id,-1)},{label:'▼ Move down',fn:()=>move(id,1)},
       {label:'📅 Move to another day…',fn:()=>sheet(`Move ${esc(id)} to…`, DATA.nights.filter(n=>n.id!==nightOf(id)).map(n=>({label:esc(n.day),sub:esc(n.loc),fn:()=>moveTo(id,n.id)})))},
-      {label:'↩️ Undo last take',sub:`${(S.takes[id]||[]).length} takes logged`,fn:()=>{ (S.takes[id]||[]).pop(); render(); }}
+      {label:'↩️ Undo last take',sub:`${(S.takes[id]||[]).length} takes logged`,fn:()=>{ (S.takes[id]||[]).pop(); if(S.ok[id]>=(S.takes[id]||[]).length) delete S.ok[id]; render(); }}
     ]); }
   else if(d.filter){ S.filter=d.filter; render(); }
   else if(d.mv){ const [id,dir]=d.mv.split('|'); move(id,+dir); }
   else if(d.rmbreak){ const n=nightOf(d.rmbreak); S.order[n]=S.order[n].filter(x=>x!==d.rmbreak); render(); }
-  else if(d.addbreak){ let k=1; while(SH['BRKx'+k]) k++; const id='BRKx'+k; SH[id]={id,scene:0,desc:'Meal break',mins:30,kind:'break',unit:'A',cast:[],old:[]}; S.extraBreaks=(S.extraBreaks||[]).concat(id); S.order[S.day].push(id); toast('Break added at the end – move it up'); render(); }
+  else if(d.addbreak){ const id='BRKx'+Date.now().toString(36); regBreak(id); S.extraBreaks=(S.extraBreaks||[]).concat(id); S.order[S.day].push(id); toast('Break added at the end – move it up'); render(); }
   else if(d.share){ const n=NIGHT[S.day]; const lines=(S.order[S.day]||[]).filter(id=>SH[id]).map(id=>SH[id].kind==='break'?`— ${SH[id].desc} —`:`${S.done[id]?'✅':'▫️'} ${id} · ${SH[id].desc}${SH[id].cast.length?' ['+SH[id].cast.map(c=>CHAR[c]||c).join(', ')+']':''}`);
     const txt=`Azar Anna! · ${n.day} · ${n.loc}\nRoll ${n.roll}\n\n`+lines.join('\n');
     if(navigator.share) navigator.share({text:txt}).catch(()=>{}); else { navigator.clipboard?.writeText(txt); toast('Copied – paste in WhatsApp'); } }
@@ -440,23 +567,42 @@ document.addEventListener('click',e=>{
   else if(d.resetchk){ if(confirm('Untick everything on this day\'s checklist?')){ S.checks[S.day]={}; render(); } }
   else if(d.goday){ e.preventDefault(); S.day=d.goday; S.tab='shots'; render(); scrollTo(0,0); }
   else if(d.export){ download(`azar-anna-backup-${iso(new Date())}.json`, JSON.stringify(S), 'application/json'); }
-  else if(d.csv){ const rows=[['scene','shot','night','take','time','date_time','rating','shot_done','note','description']];
-    DATA.nights.forEach(n=>(S.order[n.id]||[]).forEach(id=>{ const x=SH[id]; if(!x||x.kind==='break') return; (S.takes[id]||[]).forEach((t,k)=>rows.push([x.scene,id,n.day,k+1,t.t,t.at,t.r==='good'?'good':t.r==='ng'?'no good':'',S.done[id]?'yes':'',S.notes[id]||'',x.desc])); }));
+  else if(d.csv){ const rows=[['scene','shot','night','take','time','date_time','rating','ok_take','shot_done','note','description']];
+    DATA.nights.forEach(n=>(S.order[n.id]||[]).forEach(id=>{ const x=SH[id]; if(!x||x.kind==='break') return; (S.takes[id]||[]).forEach((t,k)=>rows.push([x.scene,id,n.day,k+1,t.t,t.at,t.r==='good'?'good':t.r==='ng'?'no good':'',S.ok[id]===k?'OK':'',S.done[id]?'yes':'',S.notes[id]||'',x.desc])); }));
     download(`azar-anna-takes-${iso(new Date())}.csv`, rows.map(r=>r.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(',')).join('\n'), 'text/csv'); }
   else if(d.resetorder){ if(confirm('Put every shot back on its planned night? Ticks and takes are kept.')){ S.order=JSON.parse(JSON.stringify(DATA.order)); render(); } }
-  else if(d.resetall){ if(confirm('Erase ALL ticks, takes, notes and checklists on this phone?')){ localStorage.removeItem(KEY); S=load(); render(); } }
+  else if(d.resetall){ if(confirm('Erase ALL ticks, takes, OK takes, notes and checklists FOR EVERYONE?')) replaceAll({}).then(()=>toast('Erased for everyone')).catch(e=>toast(e.status?e.message:'The laptop is offline – try again when it is on')); }
+  else if(d.login){ login($('#lgname').value.trim(), $('#lgpw').value); }
+  else if(d.logout){ logout(); }
+  else if(d.synccard){ S.tab='more'; MODE=null; render(); $('#synccard')?.scrollIntoView({block:'start'}); }
+  else if(d.dllocal){ download('azar-anna-this-phone-before-sync.json', localStorage.getItem(LOCALBK), 'application/json'); }
+  else if(d.droplocal){ if(confirm('Delete this phone\'s old data? Download it first if you might need it.')){ localStorage.removeItem(LOCALBK); render(); } }
+  else if(d.pushlocal){ if(confirm('Replace the shared data everyone sees with this phone\'s old data?')) replaceAll(JSON.parse(localStorage.getItem(LOCALBK))).then(()=>{ localStorage.removeItem(LOCALBK); toast('Sent to everyone'); render(); }).catch(e=>toast(e.status?e.message:'The laptop is offline – try again when it is on')); }
   else if(d.sharelink){ const u=location.origin+location.pathname+'?actor='+encodeURIComponent(S.actor); navigator.clipboard?.writeText(u); toast('Link copied'); }
 });
-document.addEventListener('input',e=>{ if(e.target.dataset.note!==undefined){ S.notes[e.target.dataset.note]=e.target.value; save(); } });
+document.addEventListener('input',e=>{ if(e.target.dataset.note!==undefined && isAdmin()){ S.notes[e.target.dataset.note]=e.target.value; save(); } });
 document.addEventListener('change',e=>{
   if(e.target.id==='actor'){ S.actor=e.target.value; render(); }
-  if(e.target.id==='imp'){ const f=e.target.files[0]; if(!f) return; f.text().then(t=>{ try{ const s=JSON.parse(t); if(!s.order) throw 0; localStorage.setItem(KEY,JSON.stringify(s)); S=load(); render(); toast('Backup restored'); }catch(err){ alert('That file is not a backup from this app.'); } }); }
+  if(e.target.id==='imp'){ const f=e.target.files[0]; if(!f || !isAdmin()) return; f.text().then(t=>{ let s; try{ s=JSON.parse(t); if(!s.order) throw 0; }catch(err){ return alert('That file is not a backup from this app.'); }
+    if(confirm('Replace the shared data everyone sees with this backup?')) replaceAll(s).then(()=>toast('Backup restored for everyone')).catch(e=>toast(e.status?e.message:'The laptop is offline – try again when it is on')); }); }
 });
-(S.extraBreaks||[]).forEach(id=>{ SH[id]={id,scene:0,desc:'Meal break',mins:30,kind:'break',unit:'A',cast:[],old:[]}; });
+(S.extraBreaks||[]).forEach(regBreak);
 const qp=new URLSearchParams(location.search); if(qp.get('actor')){ S.actor=qp.get('actor'); S.tab='more'; }
 function tick(){ $('#clock').textContent=new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}); }
 tick(); setInterval(()=>{ tick(); if(S.tab==='shots' && !MODE && !document.querySelector('.sheet') && document.activeElement?.tagName!=='TEXTAREA') renderShots(); },30000);
-render();
+// Live sync start-up. Keep a copy of any data this phone logged before sync existed.
+const LOCALBK='azar-anna-before-sync';
+if(!SY.migrated){ const n=Object.values(S.takes).reduce((a,t)=>a+t.length,0)+Object.keys(S.done).length+Object.keys(S.notes).length+Object.keys(S.checks).length;
+  if(n) try{ localStorage.setItem(LOCALBK, JSON.stringify(S)); }catch(e){}
+  SY.migrated=1; saveSY(); }
+if(SY.server) applyServer(SY.server); else LAST=flat(S);
+updRole();
+document.addEventListener('focusout',()=>setTimeout(()=>{ if(NEED && !typing()) repaint(); },50));
+document.addEventListener('keydown',e=>{ if(e.key==='Enter' && e.target.id==='lgpw') login($('#lgname').value.trim(), e.target.value); });
+document.addEventListener('visibilitychange',()=>{ if(!document.hidden) poll(); });
+addEventListener('online',()=>poll());
+setInterval(()=>{ if(!document.hidden) poll(); },4000);
+render(); poll();
 if('serviceWorker' in navigator && location.protocol==='https:') navigator.serviceWorker.register('sw.js').catch(()=>{});
 </script>
 </body>
